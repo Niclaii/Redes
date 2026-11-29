@@ -77,53 +77,62 @@ bool same_metadata(const Record& a, const Record& b) {
     return a.name == b.name && a.dtype == b.dtype && a.dims == b.dims && a.values.size() == b.values.size();
 }
 
-bool process_round(socket_t client, const wire::Frame& first) {
-    RoundHeader h{}; std::string error;
-    if (!read_m1(first, h, error)) {
-        uint32_t id = 0; if (first.payload.size() >= 4) { size_t p = 0; id = wire::read_u32(first.payload, p); }
-        send_error(client, id, 1, error); return false;
-    }
-
-    const uint32_t expected_records = static_cast<uint32_t>(h.models) * h.tensors;
-    std::map<std::pair<uint8_t, uint16_t>, Record> records;
+bool process_round(const std::array<socket_t, 3>& clients) {
+    std::array<RoundHeader, 3> headers{};
+    std::array<std::string, 3> errors{};
     std::string round_error;
-    uint64_t total_elements = 0;
-    constexpr uint64_t max_round_elements = 16u * 1024u * 1024u;
-    bool saw_m3 = false;
-    uint32_t m3_round = 0, m3_count = 0;
-    for (uint32_t received = 0; received <= expected_records; ++received) {
-        wire::Frame f;
-        if (!wire::recv_frame(client, f)) return false;
-        if (f.type == wire::M3) {
-            saw_m3 = read_m3(f, m3_round, m3_count, error);
-            if (!saw_m3 && round_error.empty()) round_error = error;
+    for (size_t client_id = 0; client_id < clients.size(); ++client_id) {
+        wire::Frame first;
+        if (!wire::recv_frame(clients[client_id], first)) return false;
+        if (first.type != wire::M1 || !read_m1(first, headers[client_id], errors[client_id])) {
+            round_error = errors[client_id].empty() ? "se esperaba M1 al comienzo de la ronda" : errors[client_id];
             break;
         }
-        if (f.type != wire::M2) {
-            if (round_error.empty()) round_error = "se esperaba M2 o M3 durante la carga de parámetros";
-            continue;
+        if (headers[client_id].models != 3) { round_error = "se requieren tres clientes registrados"; break; }
+        if (client_id && (headers[client_id].id != headers[0].id || headers[client_id].tensors != headers[0].tensors)) {
+            round_error = "los clientes no están sincronizados en la misma ronda o arquitectura"; break;
         }
-        std::pair<uint8_t, uint16_t> key{}; Record record;
-        if (!read_m2(f, h, 16u * 1024u * 1024u, key, record, error)) {
-            if (round_error.empty()) round_error = error;
-            continue;
-        }
-        if (std::any_of(record.values.begin(), record.values.end(), [](float v) { return !std::isfinite(v); })) {
-            if (round_error.empty()) round_error = "se recibió un parámetro con NaN o infinito";
-            continue;
-        }
-        if (record.values.size() > max_round_elements - total_elements) {
-            if (round_error.empty()) round_error = "la ronda supera el límite total de parámetros";
-            continue;
-        }
-        total_elements += record.values.size();
-        if (!records.emplace(key, std::move(record)).second && round_error.empty())
-            round_error = "se recibió dos veces el mismo tensor de una red";
     }
-    if (!saw_m3 && round_error.empty()) round_error = "no se recibió un M3 válido";
-    if (saw_m3 && m3_round != h.id && round_error.empty()) round_error = "el identificador de ronda de M3 no coincide con M1";
-    if (saw_m3 && m3_count != expected_records && round_error.empty()) round_error = "M3 informa una cantidad de parámetros inesperada";
-    if (records.size() != expected_records && round_error.empty()) round_error = "faltan parámetros en la ronda";
+    if (!round_error.empty()) {
+        for (auto client : clients) send_error(client, headers[0].id, 1, round_error);
+        return false;
+    }
+
+    const RoundHeader h = headers[0];
+    std::map<std::pair<uint8_t, uint16_t>, Record> records;
+    std::set<uint8_t> registered_ids;
+    uint64_t total_elements = 0;
+    constexpr uint64_t max_round_elements = 16u * 1024u * 1024u;
+    for (uint8_t client_id = 0; client_id < 3 && round_error.empty(); ++client_id) {
+        bool saw_m3 = false; uint32_t m3_round = 0, m3_count = 0;
+        int registered_id = -1;
+        for (uint32_t received = 0; received <= h.tensors; ++received) {
+            wire::Frame f;
+            if (!wire::recv_frame(clients[client_id], f)) return false;
+            if (f.type == wire::M3) {
+                saw_m3 = read_m3(f, m3_round, m3_count, round_error);
+                break;
+            }
+            if (f.type != wire::M2) { round_error = "se esperaba M2 o M3"; break; }
+            std::pair<uint8_t, uint16_t> key{}; Record record;
+            if (!read_m2(f, h, 16u * 1024u * 1024u, key, record, round_error)) break;
+            if (registered_id < 0) {
+                registered_id = key.first;
+                if (!registered_ids.insert(key.first).second) { round_error = "dos conexiones usan el mismo client-id"; break; }
+            } else if (key.first != registered_id) { round_error = "un cliente envió IDs de red distintos"; break; }
+            if (std::any_of(record.values.begin(), record.values.end(), [](float v) { return !std::isfinite(v); })) {
+                round_error = "se recibió un parámetro con NaN o infinito"; break;
+            }
+            if (record.values.size() > max_round_elements - total_elements) { round_error = "la ronda supera el límite total de parámetros"; break; }
+            total_elements += record.values.size();
+            if (!records.emplace(key, std::move(record)).second) { round_error = "tensor duplicado"; break; }
+        }
+        if (round_error.empty() && (!saw_m3 || m3_round != h.id || m3_count != h.tensors))
+            round_error = "M3 inválido o cantidad de tensores inesperada";
+        if (round_error.empty() && registered_id < 0) round_error = "cliente sin tensores";
+    }
+    if (round_error.empty() && registered_ids.size() != 3) round_error = "se requieren los client-id 0, 1 y 2";
+    if (round_error.empty() && records.size() != static_cast<size_t>(3u * h.tensors)) round_error = "faltan parámetros de algún cliente";
 
     std::vector<Record> averages;
     if (round_error.empty()) {
@@ -149,19 +158,21 @@ bool process_round(socket_t client, const wire::Frame& first) {
             averages.push_back(std::move(average));
         }
     }
-    if (!round_error.empty()) { send_error(client, h.id, 2, round_error); return true; }
-
-    for (uint16_t tensor_id = 0; tensor_id < h.tensors; ++tensor_id) {
-        const auto& r = averages[tensor_id]; std::vector<uint8_t> p;
-        wire::append_u16(p, tensor_id); wire::append_string(p, r.name); wire::append_u8(p, r.dtype);
-        wire::append_u8(p, static_cast<uint8_t>(r.dims.size()));
-        for (uint32_t d : r.dims) wire::append_u32(p, d);
-        wire::append_u32(p, static_cast<uint32_t>(r.values.size() * sizeof(float)));
-        for (float v : r.values) wire::append_f32(p, v);
-        if (!wire::send_frame(client, wire::M4, p)) return false;
+    if (!round_error.empty()) { for (auto client : clients) send_error(client, h.id, 2, round_error); return true; }
+    for (auto client : clients) {
+        for (uint16_t tensor_id = 0; tensor_id < h.tensors; ++tensor_id) {
+            const auto& r = averages[tensor_id]; std::vector<uint8_t> p;
+            wire::append_u16(p, tensor_id); wire::append_string(p, r.name); wire::append_u8(p, r.dtype);
+            wire::append_u8(p, static_cast<uint8_t>(r.dims.size()));
+            for (uint32_t d : r.dims) wire::append_u32(p, d);
+            wire::append_u32(p, static_cast<uint32_t>(r.values.size() * sizeof(float)));
+            for (float v : r.values) wire::append_f32(p, v);
+            if (!wire::send_frame(client, wire::M4, p)) return false;
+        }
+        std::vector<uint8_t> p5; wire::append_u32(p5, h.id); wire::append_u8(p5, 0); wire::append_u32(p5, h.tensors);
+        if (!wire::send_frame(client, wire::M5, p5)) return false;
     }
-    std::vector<uint8_t> p5; wire::append_u32(p5, h.id); wire::append_u8(p5, 0); wire::append_u32(p5, h.tensors);
-    return wire::send_frame(client, wire::M5, p5);
+    return true;
 }
 
 socket_t make_listener(const std::string& host, uint16_t port) {
@@ -203,34 +214,28 @@ int main(int argc, char** argv) {
         std::signal(SIGINT, on_signal);
         socket_t listener = make_listener(host, port);
         std::cout << "Coordinador escuchando en " << host << ":" << port << std::endl;
-        while (keep_running) {
+        std::array<socket_t, 3> clients{invalid_socket, invalid_socket, invalid_socket};
+        for (size_t i = 0; i < clients.size(); ++i) {
             sockaddr_storage address{};
 #ifdef _WIN32
             int address_len = sizeof(address);
 #else
             socklen_t address_len = sizeof(address);
 #endif
-            socket_t client = ::accept(listener, reinterpret_cast<sockaddr*>(&address), &address_len);
-            if (client == invalid_socket) {
-                if (keep_running) std::cerr << "No se pudo aceptar la conexión (" << socket_error() << ")\n";
-                continue;
-            }
-            std::cout << "Cliente conectado" << std::endl;
-            while (keep_running) {
-                wire::Frame first;
-                try {
-                    if (!wire::recv_frame(client, first)) break;
-                    if (first.type != wire::M1) {
-                        send_error(client, 0, 1, "se esperaba M1 al comienzo de una ronda"); break;
-                    }
-                    if (!process_round(client, first)) break;
-                } catch (const std::exception& e) {
-                    std::cerr << "Error de protocolo: " << e.what() << std::endl;
-                    send_error(client, 0, 1, e.what()); break;
-                }
-            }
-            close_socket(client); std::cout << "Cliente desconectado" << std::endl;
+            clients[i] = ::accept(listener, reinterpret_cast<sockaddr*>(&address), &address_len);
+            if (clients[i] == invalid_socket) throw std::runtime_error("falló accept esperando los tres clientes");
+            std::cout << "Cliente conectado (" << (i + 1) << "/3)" << std::endl;
         }
+        while (keep_running) {
+            try {
+                if (!process_round(clients)) break;
+                std::cout << "Ronda federada completada" << std::endl;
+            } catch (const std::exception& e) {
+                std::cerr << "Error de protocolo: " << e.what() << std::endl;
+                break;
+            }
+        }
+        for (auto client : clients) close_socket(client);
         close_socket(listener); socket_cleanup(); return 0;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl; socket_cleanup(); return 1;

@@ -1,19 +1,18 @@
 # Clasificación federada de diabetes
 
-Implementación inicial con tres redes PyTorch tipo MLP (16 neuronas ocultas) y
-un coordinador C++ que recibe sus parámetros float32 por TCP, valida la ronda
-y devuelve el promedio aritmético. Por defecto usa el archivo
-`data/synthetic_diabetes_dataset_10000-v2.csv` y la etiqueta `Diagnosis`; se
-pueden cambiar con `--csv` y `--target`. El formato se describe en
-`data/README.md`.
+Tres laptops entrenan una red PyTorch MLP cada una. En cada ronda, las tres
+envían sus parámetros float32 al coordinador C++ por TCP; el coordinador espera
+a los tres clientes, calcula el promedio aritmético y lo devuelve a todos.
+Por defecto se usa `data/synthetic_diabetes_dataset_10000-v2.csv` y la etiqueta
+`Diagnosis`. Se puede cambiar con `--csv` y `--target`.
 
-## Requisitos
+## Requisitos y compilación
 
-- Python 3.10 o posterior y las dependencias de `requirements.txt`.
-- CMake 3.18 o posterior y un compilador C++17 (en Windows, Visual Studio con
-  el componente de desarrollo de C++).
+- Python 3.10 o posterior.
+- CMake 3.18 o posterior y compilador C++17. En Windows: Visual Studio con el
+  componente de desarrollo de C++.
 
-Desde esta carpeta:
+En cada laptop, desde esta carpeta del proyecto:
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -22,51 +21,44 @@ cmake -S . -B build -A x64 "-Dpybind11_DIR=$pybindDir"
 cmake --build build --config Release
 ```
 
-## Ejecutar
+El servidor solamente necesita el ejecutable `coordinator_server.exe`; los
+tres clientes Python necesitan también la extensión `federated_client` que se
+compila con esos comandos.
 
-En una terminal inicia el coordinador:
+## Ejecución en la red local
 
-```powershell
-build\Release\coordinator_server.exe --host 127.0.0.1 --port 5000
-```
+Las tres laptops deben tener el mismo CSV y usar iguales `--target` y `--seed`.
+El programa crea una partición de prueba del 10% y separa el conjunto de
+entrenamiento en tres particiones iguales. `--client-id` selecciona cuál usa
+cada laptop, así cada una entrena una única red. Esta configuración requiere
+copiar el CSV en las tres máquinas; no se deben usar datos diferentes sin
+coordinar también el preprocesamiento y el esquema de características.
 
-En otra terminal, con el CSV preparado:
+1. En la laptop coordinadora, averigua su IPv4 local con `ipconfig` y permite
+   TCP entrante por el puerto 5000 en el firewall. Luego inicia:
 
-```powershell
-python trainer.py --rounds 10
-```
+   ```powershell
+   .\build\Release\coordinator_server.exe --host 0.0.0.0 --port 5000
+   ```
 
-Con el CSV actual, la partición queda en 9000 filas de entrenamiento (3000 por
-red) y 1000 de prueba. Para usar otro archivo:
+2. En cada laptop cliente, ejecuta el entrenamiento usando la IPv4 de la
+   coordinadora. Inicia un proceso con cada ID único `0`, `1` y `2`:
 
-```powershell
-python trainer.py --csv data\otro_dataset.csv --target Diagnosis --rounds 10
-```
+   ```powershell
+   python trainer.py --host 192.168.1.20 --port 5000 --client-id 0 --rounds 10
+   ```
 
-La partición de prueba contiene aproximadamente el 10% de los datos. El tamaño
-de entrenamiento se ajusta hacia abajo al múltiplo de tres más cercano para
-crear tres particiones de entrenamiento iguales. La prueba se mantiene en
-Python y no se envía al coordinador. Cada ronda entrena una época local por
-red; los valores iniciales son batch de 1 y una época, ajustables con
-`--batch-size` y `--local-epochs`. Los resultados se guardan en
-`outputs/training_log.csv` y `outputs/final_model.pt`.
+   Sustituye `192.168.1.20` por la IPv4 real. En las otras laptops cambia
+   `--client-id` a `1` y `2`. El servidor espera tres conexiones y se mantiene
+   activo durante las rondas; los tres clientes deben usar el mismo número de
+   rondas, semilla, arquitectura y columnas.
 
-`--local-only` permite recorrer el flujo de entrenamiento y promediar en el
-mismo proceso sin TCP, útil mientras se prepara la compilación del coordinador.
+El cliente C++ abre una conexión persistente por laptop. El servidor alinea las
+contribuciones por ronda, comprueba que los tres IDs sean distintos, promedia
+los parámetros y devuelve el modelo promedio a cada cliente. Cada proceso
+Python aplica el promedio antes de comenzar la ronda siguiente. Los resultados
+locales se guardan en `outputs/training_log.csv` y `outputs/final_model.pt`.
 
-## Flujo de una ronda
-
-Las tres redes parten de los mismos parámetros. Cada una entrena con su propia
-partición y entrega sus parámetros entrenables al cliente C++ enlazado con
-PyBind11. El cliente abre una conexión TCP persistente al coordinador y usa los
-mensajes M1–M6 descritos en el documento de arquitectura. PyBind11 solo conecta
-Python con el cliente C++; los mensajes entre cliente y coordinador viajan por
-TCP. El coordinador valida nombres, formas y tipos, promedia cada parámetro y
-devuelve el conjunto completo antes de que Python actualice las tres redes.
-El optimizador y su estado permanecen locales y se reinician al inicio de cada
-ronda. La evaluación final calcula pérdida, accuracy, precision, recall y F1
-para la clase positiva 1.
-
-El protocolo usa cabecera de 1 byte de tipo y 4 bytes de longitud little-endian.
-Los tensores iniciales se envían como float32 little-endian. Los mensajes de
-error M6 no producen una actualización parcial en Python.
+`--local-only` simula las tres redes en una sola máquina sin conectarse al
+servidor. La evaluación utiliza la partición de prueba y calcula pérdida,
+accuracy, precision, recall y F1 para la clase positiva 1.

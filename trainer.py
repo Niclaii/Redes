@@ -42,6 +42,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42, help="Semilla para particiones e inicialización.")
     parser.add_argument("--host", default="127.0.0.1", help="Host del coordinador C++.")
     parser.add_argument("--port", type=int, default=5000, help="Puerto TCP del coordinador.")
+    parser.add_argument("--client-id", type=int, choices=(0, 1, 2), default=0, help="ID único de esta laptop (0, 1 o 2).")
     parser.add_argument("--timeout-ms", type=int, default=120000, help="Tiempo máximo de espera de TCP.")
     parser.add_argument("--output-dir", default="outputs", help="Directorio para el registro y el modelo.")
     parser.add_argument("--local-only", action="store_true", help="Promedia localmente sin conectarse al coordinador.")
@@ -169,6 +170,7 @@ def train_local_models(
     learning_rate: float,
     seed: int,
     client: Any | None,
+    client_id: int,
 ) -> list[dict[str, float]]:
     loss_fn = nn.BCEWithLogitsLoss()
     history: list[dict[str, float]] = []
@@ -195,7 +197,7 @@ def train_local_models(
         if client is None:
             averages = local_average(models)
         else:
-            averages = client.synchronize(states, round_index)
+            averages = client.synchronize(states, round_index, client_id)
         apply_averages(models, averages)
         mean_loss = float(np.mean(local_losses))
         history.append({"round": float(round_index), "mean_local_loss": mean_loss})
@@ -234,15 +236,16 @@ def main() -> None:
     )
 
     initial = DiabetesMLP(x_train.shape[1])
-    models = [copy.deepcopy(initial) for _ in range(3)]
+    models = [copy.deepcopy(initial) for _ in range(3)] if args.local_only else [initial]
+    client_shards = shards if args.local_only else [shards[args.client_id]]
     client = None
     if not args.local_only:
         ClientTCP = load_client_class(Path(__file__).resolve().parent)
         client = ClientTCP(args.host, args.port, args.timeout_ms)
     try:
         history = train_local_models(
-            models, x_train, y_train, shards, args.rounds, args.local_epochs,
-            args.batch_size, args.learning_rate, args.seed, client
+            models, x_train, y_train, client_shards, args.rounds, args.local_epochs,
+            args.batch_size, args.learning_rate, args.seed, client, args.client_id
         )
     finally:
         if client is not None:

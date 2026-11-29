@@ -23,7 +23,7 @@ struct TensorResult {
 };
 
 std::vector<std::map<std::string, TensorView>> parse_models(const py::sequence& models) {
-    if (py::len(models) != 3) throw std::runtime_error("se requieren exactamente tres redes");
+    if (py::len(models) != 1) throw std::runtime_error("cada cliente debe enviar exactamente una red");
     std::vector<std::map<std::string, TensorView>> parsed;
     parsed.reserve(3);
     for (py::handle model_handle : models) {
@@ -39,7 +39,7 @@ std::vector<std::map<std::string, TensorView>> parse_models(const py::sequence& 
             auto arr = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(original);
             if (!arr) throw std::runtime_error("no se pudo leer el tensor " + name);
             TensorView t; t.name = name;
-            for (ssize_t i = 0; i < arr.ndim(); ++i) {
+            for (py::ssize_t i = 0; i < arr.ndim(); ++i) {
                 if (arr.shape(i) < 0 || static_cast<uint64_t>(arr.shape(i)) > UINT32_MAX)
                     throw std::runtime_error("dimensión no soportada en " + name);
                 t.dims.push_back(static_cast<uint32_t>(arr.shape(i)));
@@ -52,14 +52,6 @@ std::vector<std::map<std::string, TensorView>> parse_models(const py::sequence& 
         parsed.push_back(std::move(tensors));
     }
     if (parsed[0].size() > UINT16_MAX) throw std::runtime_error("demasiados tensores para el protocolo");
-    for (size_t m = 1; m < parsed.size(); ++m) {
-        if (parsed[m].size() != parsed[0].size()) throw std::runtime_error("las redes no tienen los mismos parámetros");
-        auto a = parsed[0].begin(); auto b = parsed[m].begin();
-        for (; a != parsed[0].end(); ++a, ++b) {
-            if (a->first != b->first || a->second.dims != b->second.dims || a->second.values.size() != b->second.values.size())
-                throw std::runtime_error("nombres o formas de parámetros incompatibles entre redes");
-        }
-    }
     return parsed;
 }
 
@@ -109,23 +101,22 @@ public:
     ClientTCP(const ClientTCP&) = delete;
     ClientTCP& operator=(const ClientTCP&) = delete;
 
-    py::dict synchronize(const py::sequence& input_models, uint32_t round_id) {
+    py::dict synchronize(const py::sequence& input_models, uint32_t round_id, uint8_t client_id) {
         if (socket_ == invalid_socket) throw std::runtime_error("la conexión TCP está cerrada");
+        if (client_id > 2) throw std::runtime_error("client_id debe ser 0, 1 o 2");
         auto models = parse_models(input_models);
         const uint16_t tensor_count = static_cast<uint16_t>(models[0].size());
         std::vector<uint8_t> p1;
         wire::append_u32(p1, round_id); wire::append_u8(p1, 3); wire::append_u16(p1, tensor_count);
         send_or_throw(wire::M1, p1);
 
-        for (uint8_t model_id = 0; model_id < 3; ++model_id) {
-            uint16_t tensor_id = 0;
-            for (const auto& entry : models[model_id]) {
-                auto p2 = make_tensor_payload(model_id, tensor_id++, entry.second);
-                send_or_throw(wire::M2, p2);
-            }
+        uint16_t send_tensor_id = 0;
+        for (const auto& entry : models[0]) {
+            auto p2 = make_tensor_payload(client_id, send_tensor_id++, entry.second);
+            send_or_throw(wire::M2, p2);
         }
         std::vector<uint8_t> p3; wire::append_u32(p3, round_id);
-        wire::append_u32(p3, static_cast<uint32_t>(tensor_count) * 3u);
+        wire::append_u32(p3, static_cast<uint32_t>(tensor_count));
         send_or_throw(wire::M3, p3);
 
         std::map<uint16_t, TensorResult> results;
@@ -160,8 +151,8 @@ public:
         uint16_t tensor_id = 0;
         for (const auto& entry : models[0]) {
             const auto& tr = results.at(tensor_id++);
-            std::vector<ssize_t> shape; shape.reserve(tr.dims.size());
-            for (auto d : tr.dims) shape.push_back(static_cast<ssize_t>(d));
+            std::vector<py::ssize_t> shape; shape.reserve(tr.dims.size());
+            for (auto d : tr.dims) shape.push_back(static_cast<py::ssize_t>(d));
             py::array_t<float> array(shape);
             std::copy(tr.values.begin(), tr.values.end(), array.mutable_data());
             averaged[py::str(entry.first)] = std::move(array);
@@ -202,6 +193,6 @@ PYBIND11_MODULE(federated_client, m) {
     py::class_<ClientTCP>(m, "ClientTCP")
         .def(py::init<const std::string&, uint16_t, int>(), py::arg("host") = "127.0.0.1",
              py::arg("port") = 5000, py::arg("timeout_ms") = 120000)
-        .def("synchronize", &ClientTCP::synchronize, py::arg("models"), py::arg("round_id"))
+        .def("synchronize", &ClientTCP::synchronize, py::arg("models"), py::arg("round_id"), py::arg("client_id"))
         .def("close", &ClientTCP::close);
 }
