@@ -63,12 +63,26 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
+python -m pip install pybind11
+PYBIND11_CMAKE_DIR="$(python -m pybind11 --cmakedir)"
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR="$PYBIND11_CMAKE_DIR"
 cmake --build build --config Release
 ```
 
 El servidor queda en `build/Release/coordinator_server`. Python carga `federated_client` desde
 `build/Release`.
+
+Si CMake informa que no encuentra `pybind11Config.cmake`, confirma que el entorno virtual esté
+activo, instala PyBind11 en ese entorno y vuelve a configurar el proyecto:
+
+```bash
+source .venv/bin/activate
+python -m pip install pybind11
+PYBIND11_CMAKE_DIR="$(python -m pybind11 --cmakedir)"
+test -f "$PYBIND11_CMAKE_DIR/pybind11Config.cmake"
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR="$PYBIND11_CMAKE_DIR"
+cmake --build build --config Release
+```
 
 ## Preparar las máquinas virtuales
 
