@@ -93,8 +93,7 @@ inline void socket_cleanup()
 
 namespace wire
 {
-// M1 inicia una ronda, M2 envía parámetros, M3 termina la carga,
-// M4 devuelve el promedio, M5 confirma la ronda y M6 comunica un error.
+// M1 inicia; M2 envía parámetros; M3 cierra la carga; M4 responde; M5 confirma; M6 informa errores.
 constexpr uint8_t M1 = 0x01;
 constexpr uint8_t M2 = 0x02;
 constexpr uint8_t M3 = 0x03;
@@ -209,7 +208,7 @@ inline bool send_frame(socket_t s, uint8_t type, const std::vector<uint8_t>& pay
 {
     if (payload.size() > MAX_PAYLOAD)
         throw std::runtime_error("el contenido del mensaje supera el límite de 64 MiB");
-    // Cada mensaje tiene un tipo de 1 byte y una longitud de contenido de 4 bytes.
+    // Cabecera: tipo (1 byte) y longitud del contenido (4 bytes).
     std::vector<uint8_t> h;
     h.reserve(5);
     h.push_back(type);

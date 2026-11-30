@@ -105,7 +105,7 @@ def load_dataset(
 def split_and_scale(
     raw_x: np.ndarray, y: np.ndarray, seed: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[np.ndarray], np.ndarray, np.ndarray]:
-    """Divide los datos en prueba y tres particiones deterministas de entrenamiento."""
+    """Prepara los datos de prueba y tres particiones reproducibles de entrenamiento."""
     train_count = (math.floor(0.9 * len(y) / 3)) * 3
     if train_count <= 0 or len(y) - train_count <= 0:
         raise ValueError("No fue posible dividir los datos entre entrenamiento y tres laptops.")
@@ -129,8 +129,7 @@ def split_and_scale(
     x_test = ((x_test_raw - means) / scales).astype(np.float32)
 
     splitter = StratifiedKFold(n_splits=3, shuffle=True, random_state=seed + 1)
-    # Cada índice reservado forma un fragmento distinto y de igual tamaño.
-    # Con el mismo CSV y semilla, cada ID obtiene el mismo fragmento en todas las laptops.
+    # Reparte el entrenamiento en tres partes iguales y reproducibles.
     shards = [part for _, part in splitter.split(x_train, y_train)]
     if len({len(part) for part in shards}) != 1:
         raise RuntimeError("La partición de entrenamiento no quedó dividida en tres partes iguales.")
@@ -170,7 +169,7 @@ def apply_averages(models: list[DiabetesMLP], averages: dict[str, Any]) -> None:
         if tuple(values.shape) != tuple(parameter.shape) or not np.isfinite(values).all():
             raise ValueError(f"El promedio recibido para '{name}' tiene forma o valores inválidos.")
         prepared[name] = torch.as_tensor(values, dtype=parameter.dtype, device=parameter.device)
-    # Todas las respuestas se validan antes de cambiar cualquiera de las redes.
+    # Valida todo antes de actualizar las redes.
     with torch.no_grad():
         for model in models:
             for name, parameter in model.named_parameters():
@@ -198,7 +197,7 @@ def train_local_models(
     client: Any | None,
     client_id: int,
 ) -> list[dict[str, float]]:
-    """Entrena las redes locales y luego aplica el promedio recibido para la ronda."""
+    """Entrena cada red y sincroniza sus parámetros al final de cada ronda."""
     loss_fn = nn.BCEWithLogitsLoss()
     history: list[dict[str, float]] = []
     for round_index in range(1, rounds + 1):
@@ -256,7 +255,7 @@ def evaluate(model: DiabetesMLP, x_test: np.ndarray, y_test: np.ndarray) -> dict
 
 
 def main() -> None:
-    """Carga la partición de esta laptop, entrena, sincroniza y guarda el modelo."""
+    """Prepara los datos, entrena las redes y guarda los resultados."""
     args = parse_args()
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -269,7 +268,6 @@ def main() -> None:
     )
 
     initial = DiabetesMLP(x_train.shape[1])
-    # --local-only simula las tres laptops en un proceso; el modo normal usa una red por laptop.
     models = [copy.deepcopy(initial) for _ in range(3)] if args.local_only else [initial]
     client_shards = shards if args.local_only else [shards[args.client_id]]
     client = None

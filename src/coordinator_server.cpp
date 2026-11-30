@@ -149,7 +149,7 @@ bool process_round(const std::array<socket_t, 3>& clients)
     std::array<RoundHeader, 3> headers{};
     std::array<std::string, 3> errors{};
     std::string round_error;
-    // Las tres laptops deben anunciar la misma ronda y la misma estructura de red.
+    // Verifica que las laptops usen la misma ronda y arquitectura.
     for (size_t connection_index = 0; connection_index < clients.size(); ++connection_index)
     {
         wire::Frame first;
@@ -188,7 +188,7 @@ bool process_round(const std::array<socket_t, 3>& clients)
     std::set<uint8_t> registered_ids;
     uint64_t total_elements = 0;
     constexpr uint64_t max_round_elements = 16u * 1024u * 1024u;
-    // Cada M2 incluye el ID de la laptop que envía sus parámetros.
+    // Comprueba que cada conexión conserve el mismo ID de laptop.
     for (size_t connection_index = 0; connection_index < clients.size() && round_error.empty();
          ++connection_index)
     {
@@ -261,7 +261,7 @@ bool process_round(const std::array<socket_t, 3>& clients)
     std::vector<Record> averages;
     if (round_error.empty())
     {
-        // Calcula el promedio aritmético de cada valor, con el mismo peso por laptop.
+        // Promedia cada parámetro entre las tres laptops.
         averages.reserve(h.parameter_count);
         for (uint16_t tensor_id = 0; tensor_id < h.parameter_count; ++tensor_id)
         {
@@ -307,7 +307,7 @@ bool process_round(const std::array<socket_t, 3>& clients)
             send_error(client, h.round_id, 2, round_error);
         return true;
     }
-    // Devuelve el mismo promedio a cada laptop para que empiece la siguiente ronda.
+    // Envía los mismos parámetros promediados a cada laptop.
     for (auto client : clients)
     {
         for (uint16_t tensor_id = 0; tensor_id < h.parameter_count; ++tensor_id)
@@ -401,7 +401,7 @@ int main(int argc, char** argv)
         std::signal(SIGINT, on_signal);
         socket_t listener = make_listener(host, port);
         std::cout << "Coordinador escuchando en " << host << ":" << port << std::endl;
-        // Mantiene una conexión TCP abierta por laptop durante todo el entrenamiento.
+        // Reutiliza las tres conexiones durante todo el entrenamiento.
         std::array<socket_t, kExpectedClients> clients{invalid_socket, invalid_socket,
                                                        invalid_socket};
         for (size_t i = 0; i < clients.size(); ++i)

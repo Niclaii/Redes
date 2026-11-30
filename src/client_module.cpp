@@ -159,7 +159,7 @@ class ClientTCP
         const TensorMap model = parse_model(input_model);
         const uint16_t tensor_count = static_cast<uint16_t>(model.size());
 
-        // M1 inicia la ronda. Cada M2 envía un parámetro con el ID de esta laptop.
+        // Inicia la ronda, envía los parámetros y marca el fin de la carga.
         std::vector<uint8_t> p1;
         wire::append_u32(p1, round_id);
         wire::append_u8(p1, 3);
@@ -177,7 +177,7 @@ class ClientTCP
         wire::append_u32(p3, static_cast<uint32_t>(tensor_count));
         send_or_throw(wire::M3, p3);
 
-        // Lee los promedios (M4) y verifica que el coordinador confirmó la ronda (M5).
+        // Recibe los promedios y confirma que la ronda terminó correctamente.
         std::map<uint16_t, TensorResult> results;
         for (uint16_t received = 0; received < tensor_count; ++received)
         {
