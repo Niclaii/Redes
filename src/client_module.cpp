@@ -15,23 +15,28 @@
 
 namespace py = pybind11;
 
-namespace {
-struct TensorView {
+namespace
+{
+struct TensorView
+{
     std::string name;
     std::vector<uint32_t> dims;
     std::vector<float> values;
 };
 
-struct TensorResult {
+struct TensorResult
+{
     std::vector<uint32_t> dims;
     std::vector<float> values;
 };
 
 using TensorMap = std::map<std::string, TensorView>;
 
-TensorMap parse_model(const py::dict& model) {
+TensorMap parse_model(const py::dict& model)
+{
     TensorMap tensors;
-    for (auto item : model) {
+    for (auto item : model)
+    {
         if (!py::isinstance<py::str>(item.first))
             throw std::runtime_error("los nombres de tensor deben ser texto");
 
@@ -47,7 +52,8 @@ TensorMap parse_model(const py::dict& model) {
 
         TensorView tensor;
         tensor.name = name;
-        for (py::ssize_t axis = 0; axis < array.ndim(); ++axis) {
+        for (py::ssize_t axis = 0; axis < array.ndim(); ++axis)
+        {
             const auto dimension = array.shape(axis);
             if (dimension < 0 || static_cast<uint64_t>(dimension) > UINT32_MAX)
                 throw std::runtime_error("dimensión no soportada en " + name);
@@ -66,8 +72,8 @@ TensorMap parse_model(const py::dict& model) {
     return tensors;
 }
 
-std::vector<uint8_t> make_tensor_payload(uint8_t client_id, uint16_t tensor_id,
-                                         const TensorView& t) {
+std::vector<uint8_t> make_tensor_payload(uint8_t client_id, uint16_t tensor_id, const TensorView& t)
+{
     std::vector<uint8_t> p;
     wire::append_u8(p, client_id);
     wire::append_u16(p, tensor_id);
@@ -86,7 +92,8 @@ std::vector<uint8_t> make_tensor_payload(uint8_t client_id, uint16_t tensor_id,
     return p;
 }
 
-std::string decode_error(const std::vector<uint8_t>& p) {
+std::string decode_error(const std::vector<uint8_t>& p)
+{
     size_t i = 0;
     uint32_t round_id = wire::read_u32(p, i);
     (void)round_id;
@@ -97,12 +104,15 @@ std::string decode_error(const std::vector<uint8_t>& p) {
     return "coordinador rechazó la ronda (código " + std::to_string(code) + "): " + message;
 }
 
-class ClientTCP {
+class ClientTCP
+{
    public:
-    ClientTCP(const std::string& host, uint16_t port, int timeout_ms) {
+    ClientTCP(const std::string& host, uint16_t port, int timeout_ms)
+    {
         socket_startup();
         started_ = true;
-        try {
+        try
+        {
             addrinfo hints{};
             hints.ai_family = AF_UNSPEC;
             hints.ai_socktype = SOCK_STREAM;
@@ -111,7 +121,8 @@ class ClientTCP {
             int rc = getaddrinfo(host.c_str(), service.c_str(), &hints, &result);
             if (rc != 0)
                 throw std::runtime_error("no se pudo resolver el coordinador " + host);
-            for (addrinfo* p = result; p; p = p->ai_next) {
+            for (addrinfo* p = result; p; p = p->ai_next)
+            {
                 socket_ = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
                 if (socket_ == invalid_socket)
                     continue;
@@ -125,26 +136,30 @@ class ClientTCP {
                 throw std::runtime_error("no se pudo conectar con " + host + ":" + service);
             if (timeout_ms > 0)
                 set_timeout(timeout_ms);
-        } catch (...) {
+        }
+        catch (...)
+        {
             close();
             throw;
         }
     }
-    ~ClientTCP() {
+    ~ClientTCP()
+    {
         close();
     }
     ClientTCP(const ClientTCP&) = delete;
     ClientTCP& operator=(const ClientTCP&) = delete;
 
-    py::dict synchronize(const py::dict& input_model, uint32_t round_id, uint8_t client_id) {
+    py::dict synchronize(const py::dict& input_model, uint32_t round_id, uint8_t client_id)
+    {
         if (socket_ == invalid_socket)
             throw std::runtime_error("la conexión TCP está cerrada");
         if (client_id > 2)
-            throw std::runtime_error("client_id debe ser 0, 1 o 2");
+            throw std::runtime_error("el ID de esta laptop debe ser 0, 1 o 2");
         const TensorMap model = parse_model(input_model);
         const uint16_t tensor_count = static_cast<uint16_t>(model.size());
 
-        // M1 opens the round. M2 sends this laptop's tensors, tagged with its client ID.
+        // M1 inicia la ronda. Cada M2 envía un parámetro con el ID de esta laptop.
         std::vector<uint8_t> p1;
         wire::append_u32(p1, round_id);
         wire::append_u8(p1, 3);
@@ -152,7 +167,8 @@ class ClientTCP {
         send_or_throw(wire::M1, p1);
 
         uint16_t send_tensor_id = 0;
-        for (const auto& entry : model) {
+        for (const auto& entry : model)
+        {
             auto p2 = make_tensor_payload(client_id, send_tensor_id++, entry.second);
             send_or_throw(wire::M2, p2);
         }
@@ -161,9 +177,10 @@ class ClientTCP {
         wire::append_u32(p3, static_cast<uint32_t>(tensor_count));
         send_or_throw(wire::M3, p3);
 
-        // Read the averaged tensors (M4), then verify that the server closed this round (M5).
+        // Lee los promedios (M4) y verifica que el coordinador confirmó la ronda (M5).
         std::map<uint16_t, TensorResult> results;
-        for (uint16_t received = 0; received < tensor_count; ++received) {
+        for (uint16_t received = 0; received < tensor_count; ++received)
+        {
             wire::Frame f = receive_or_throw();
             if (f.type == wire::M6)
                 throw std::runtime_error(decode_error(f.payload));
@@ -209,7 +226,8 @@ class ClientTCP {
 
         py::dict averaged;
         uint16_t tensor_id = 0;
-        for (const auto& entry : model) {
+        for (const auto& entry : model)
+        {
             const auto& tr = results.at(tensor_id++);
             std::vector<py::ssize_t> shape;
             shape.reserve(tr.dims.size());
@@ -222,12 +240,15 @@ class ClientTCP {
         return averaged;
     }
 
-    void close() {
-        if (socket_ != invalid_socket) {
+    void close()
+    {
+        if (socket_ != invalid_socket)
+        {
             close_socket(socket_);
             socket_ = invalid_socket;
         }
-        if (started_) {
+        if (started_)
+        {
             socket_cleanup();
             started_ = false;
         }
@@ -236,7 +257,8 @@ class ClientTCP {
    private:
     socket_t socket_ = invalid_socket;
     bool started_ = false;
-    void set_timeout(int ms) {
+    void set_timeout(int ms)
+    {
 #ifdef _WIN32
         DWORD t = static_cast<DWORD>(ms);
         setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&t), sizeof(t));
@@ -249,20 +271,23 @@ class ClientTCP {
         setsockopt(socket_, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof(t));
 #endif
     }
-    void send_or_throw(uint8_t type, const std::vector<uint8_t>& p) {
+    void send_or_throw(uint8_t type, const std::vector<uint8_t>& p)
+    {
         if (!wire::send_frame(socket_, type, p))
             throw std::runtime_error("falló el envío por TCP");
     }
-    wire::Frame receive_or_throw() {
+    wire::Frame receive_or_throw()
+    {
         wire::Frame f;
         if (!wire::recv_frame(socket_, f))
-            throw std::runtime_error("el coordinador cerró la conexión");
+            throw std::runtime_error("el coordinador cerró la conexión antes de responder");
         return f;
     }
 };
 }  // namespace
 
-PYBIND11_MODULE(federated_client, m) {
+PYBIND11_MODULE(federated_client, m)
+{
     m.doc() = "Cliente TCP para sincronizar parámetros de redes federadas";
     py::class_<ClientTCP>(m, "ClientTCP")
         .def(py::init<const std::string&, uint16_t, int>(), py::arg("host") = "127.0.0.1",

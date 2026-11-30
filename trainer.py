@@ -73,7 +73,7 @@ def parse_args() -> argparse.Namespace:
 def load_dataset(
     csv_path: Path, target_name: str
 ) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    """Read numeric features and a binary target from the CSV file."""
+    """Lee las características numéricas y la etiqueta binaria del archivo CSV."""
     if not csv_path.is_file():
         raise FileNotFoundError(f"No existe el CSV: {csv_path}")
     frame = pd.read_csv(csv_path)
@@ -108,7 +108,7 @@ def split_and_scale(
     """Divide los datos en prueba y tres particiones deterministas de entrenamiento."""
     train_count = (math.floor(0.9 * len(y) / 3)) * 3
     if train_count <= 0 or len(y) - train_count <= 0:
-        raise ValueError("No se pudo crear una separación 90/10 con tres redes.")
+        raise ValueError("No fue posible dividir los datos entre entrenamiento y tres laptops.")
     classes, counts = np.unique(y, return_counts=True)
     if len(classes) != 2 or counts.min() < 4:
         raise ValueError("Se requieren las dos clases y al menos cuatro ejemplos de cada clase.")
@@ -129,9 +129,8 @@ def split_and_scale(
     x_test = ((x_test_raw - means) / scales).astype(np.float32)
 
     splitter = StratifiedKFold(n_splits=3, shuffle=True, random_state=seed + 1)
-    # StratifiedKFold's second index set is the held-out fold; across all
-    # three iterations those folds form three disjoint, equally sized shards.
-    # Every laptop loads the same CSV and seed, so client IDs select the same shard everywhere.
+    # Cada índice reservado forma un fragmento distinto y de igual tamaño.
+    # Con el mismo CSV y semilla, cada ID obtiene el mismo fragmento en todas las laptops.
     shards = [part for _, part in splitter.split(x_train, y_train)]
     if len({len(part) for part in shards}) != 1:
         raise RuntimeError("La partición de entrenamiento no quedó dividida en tres partes iguales.")
@@ -148,7 +147,7 @@ def load_client_class(project_dir: Path) -> Any:
         from federated_client import ClientTCP
     except ImportError as exc:
         raise RuntimeError(
-            "No se encontró la extensión federated_client. Compílala desde federated_diabetes "
+            "No se encontró el cliente C++ federated_client. Compílalo desde la carpeta del proyecto "
             "con CMake y vuelve a ejecutar trainer.py, o usa --local-only."
         ) from exc
     return ClientTCP
@@ -270,7 +269,7 @@ def main() -> None:
     )
 
     initial = DiabetesMLP(x_train.shape[1])
-    # --local-only simulates all clients in one process; normal mode runs one model per laptop.
+    # --local-only simula las tres laptops en un proceso; el modo normal usa una red por laptop.
     models = [copy.deepcopy(initial) for _ in range(3)] if args.local_only else [initial]
     client_shards = shards if args.local_only else [shards[args.client_id]]
     client = None
