@@ -62,7 +62,8 @@ componentes:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+python -m pip install --no-cache-dir -r requirements.txt
 python -m pip install pybind11
 PYBIND11_CMAKE_DIR="$(python -m pybind11 --cmakedir)"
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR="$PYBIND11_CMAKE_DIR"
@@ -83,6 +84,22 @@ test -f "$PYBIND11_CMAKE_DIR/pybind11Config.cmake"
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR="$PYBIND11_CMAKE_DIR"
 cmake --build build --config Release
 ```
+
+La red se entrena en CPU; no se necesita instalar CUDA. PyTorch publica el comando para elegir la
+compilación CPU en su [guía oficial de instalación](https://pytorch.org/get-started/locally/).
+
+Si `pip` muestra `Errno 122: Disk quota exceeded`, limpia su caché y revisa el espacio y la cuota de
+tu usuario:
+
+```bash
+python -m pip cache purge
+df -h ~
+df -ih ~
+quota -s
+```
+
+Si la cuota sigue agotada aunque el disco muestre espacio libre, aumenta la cuota o amplía el disco
+virtual y la partición de Linux. Después vuelve a instalar PyTorch con el comando CPU anterior.
 
 ## Preparar las máquinas virtuales
 
