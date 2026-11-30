@@ -31,9 +31,15 @@ class DiabetesMLP(nn.Module):
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Entrena tres redes y sincroniza sus parámetros federadamente.")
-    default_csv = Path(__file__).resolve().parent / "data" / "synthetic_diabetes_dataset_10000-v2.csv"
-    parser.add_argument("--csv", default=str(default_csv), help="Ruta al archivo CSV con datos numéricos.")
+    parser = argparse.ArgumentParser(
+        description="Entrena la red de esta laptop y sincroniza sus parámetros federadamente."
+    )
+    default_csv = (
+        Path(__file__).resolve().parent / "data" / "synthetic_diabetes_dataset_10000-v2.csv"
+    )
+    parser.add_argument(
+        "--csv", default=str(default_csv), help="Ruta al archivo CSV con datos numéricos."
+    )
     parser.add_argument("--target", default="Diagnosis", help="Columna binaria objetivo (0/1).")
     parser.add_argument("--rounds", type=int, default=10, help="Número de rondas federadas.")
     parser.add_argument("--local-epochs", type=int, default=1, help="Épocas locales por red y ronda.")
@@ -42,26 +48,41 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42, help="Semilla para particiones e inicialización.")
     parser.add_argument("--host", default="127.0.0.1", help="Host del coordinador C++.")
     parser.add_argument("--port", type=int, default=5000, help="Puerto TCP del coordinador.")
-    parser.add_argument("--client-id", type=int, choices=(0, 1, 2), default=0, help="ID único de esta laptop (0, 1 o 2).")
+    parser.add_argument(
+        "--client-id",
+        type=int,
+        choices=(0, 1, 2),
+        default=0,
+        help="ID único de esta laptop (0, 1 o 2).",
+    )
     parser.add_argument("--timeout-ms", type=int, default=120000, help="Tiempo máximo de espera de TCP.")
     parser.add_argument("--output-dir", default="outputs", help="Directorio para el registro y el modelo.")
-    parser.add_argument("--local-only", action="store_true", help="Promedia localmente sin conectarse al coordinador.")
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Simula las tres laptops en este proceso sin conectarse al coordinador.",
+    )
     args = parser.parse_args()
     if args.rounds <= 0 or args.local_epochs <= 0 or args.batch_size <= 0:
         parser.error("--rounds, --local-epochs y --batch-size deben ser positivos")
     if args.learning_rate <= 0 or args.timeout_ms <= 0 or not 1 <= args.port <= 65535:
-        parser.error("learning rate, timeout y port deben estar dentro de un rango positivo")
+        parser.error("la tasa de aprendizaje, el timeout y el puerto deben ser positivos")
     return args
 
 
-def load_dataset(csv_path: Path, target_name: str) -> tuple[np.ndarray, np.ndarray, list[str]]:
+def load_dataset(
+    csv_path: Path, target_name: str
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Read numeric features and a binary target from the CSV file."""
     if not csv_path.is_file():
         raise FileNotFoundError(f"No existe el CSV: {csv_path}")
     frame = pd.read_csv(csv_path)
     if target_name not in frame.columns:
         raise ValueError(f"No existe la columna objetivo '{target_name}' en {csv_path}")
     if len(frame) < 30:
-        raise ValueError("Se requieren al menos 30 filas para aproximar la separación 90/10 y crear tres particiones.")
+        raise ValueError(
+            "Se requieren al menos 30 filas para dividir los datos entre tres clientes."
+        )
     labels = pd.to_numeric(frame[target_name], errors="coerce")
     if labels.isna().any() or not set(labels.unique()).issubset({0, 1}):
         raise ValueError(f"La columna '{target_name}' debe contener únicamente valores 0 y 1, sin vacíos.")
@@ -74,12 +95,17 @@ def load_dataset(csv_path: Path, target_name: str) -> tuple[np.ndarray, np.ndarr
     if feature_frame.isna().all(axis=0).any():
         empty = feature_frame.columns[feature_frame.isna().all(axis=0)].tolist()
         raise ValueError(f"Columnas sin ningún valor numérico: {empty}")
-    return feature_frame.to_numpy(dtype=np.float64), labels.to_numpy(dtype=np.int64), [str(c) for c in feature_frame.columns]
+    return (
+        feature_frame.to_numpy(dtype=np.float64),
+        labels.to_numpy(dtype=np.int64),
+        [str(column) for column in feature_frame.columns],
+    )
 
 
 def split_and_scale(
     raw_x: np.ndarray, y: np.ndarray, seed: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[np.ndarray], np.ndarray, np.ndarray]:
+    """Divide los datos en prueba y tres particiones deterministas de entrenamiento."""
     train_count = (math.floor(0.9 * len(y) / 3)) * 3
     if train_count <= 0 or len(y) - train_count <= 0:
         raise ValueError("No se pudo crear una separación 90/10 con tres redes.")
@@ -105,6 +131,7 @@ def split_and_scale(
     splitter = StratifiedKFold(n_splits=3, shuffle=True, random_state=seed + 1)
     # StratifiedKFold's second index set is the held-out fold; across all
     # three iterations those folds form three disjoint, equally sized shards.
+    # Every laptop loads the same CSV and seed, so client IDs select the same shard everywhere.
     shards = [part for _, part in splitter.split(x_train, y_train)]
     if len({len(part) for part in shards}) != 1:
         raise RuntimeError("La partición de entrenamiento no quedó dividida en tres partes iguales.")
@@ -172,6 +199,7 @@ def train_local_models(
     client: Any | None,
     client_id: int,
 ) -> list[dict[str, float]]:
+    """Entrena las redes locales y luego aplica el promedio recibido para la ronda."""
     loss_fn = nn.BCEWithLogitsLoss()
     history: list[dict[str, float]] = []
     for round_index in range(1, rounds + 1):
@@ -180,7 +208,12 @@ def train_local_models(
             features = torch.from_numpy(x_train[shard])
             labels = torch.from_numpy(y_train[shard].astype(np.float32).reshape(-1, 1))
             generator = torch.Generator().manual_seed(seed + round_index * 1009 + model_index)
-            loader = DataLoader(TensorDataset(features, labels), batch_size=batch_size, shuffle=True, generator=generator)
+            loader = DataLoader(
+                TensorDataset(features, labels),
+                batch_size=batch_size,
+                shuffle=True,
+                generator=generator,
+            )
             optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
             losses: list[float] = []
             model.train()
@@ -193,11 +226,11 @@ def train_local_models(
                     losses.append(float(loss.detach().item()))
             local_losses.append(float(np.mean(losses)))
 
-        states = [parameter_arrays(model) for model in models]
         if client is None:
             averages = local_average(models)
         else:
-            averages = client.synchronize(states, round_index, client_id)
+            local_parameters = parameter_arrays(models[0])
+            averages = client.synchronize(local_parameters, round_index, client_id)
         apply_averages(models, averages)
         mean_loss = float(np.mean(local_losses))
         history.append({"round": float(round_index), "mean_local_loss": mean_loss})
@@ -224,6 +257,7 @@ def evaluate(model: DiabetesMLP, x_test: np.ndarray, y_test: np.ndarray) -> dict
 
 
 def main() -> None:
+    """Carga la partición de esta laptop, entrena, sincroniza y guarda el modelo."""
     args = parse_args()
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -236,6 +270,7 @@ def main() -> None:
     )
 
     initial = DiabetesMLP(x_train.shape[1])
+    # --local-only simulates all clients in one process; normal mode runs one model per laptop.
     models = [copy.deepcopy(initial) for _ in range(3)] if args.local_only else [initial]
     client_shards = shards if args.local_only else [shards[args.client_id]]
     client = None
@@ -244,8 +279,17 @@ def main() -> None:
         client = ClientTCP(args.host, args.port, args.timeout_ms)
     try:
         history = train_local_models(
-            models, x_train, y_train, client_shards, args.rounds, args.local_epochs,
-            args.batch_size, args.learning_rate, args.seed, client, args.client_id
+            models,
+            x_train,
+            y_train,
+            client_shards,
+            args.rounds,
+            args.local_epochs,
+            args.batch_size,
+            args.learning_rate,
+            args.seed,
+            client,
+            args.client_id,
         )
     finally:
         if client is not None:
